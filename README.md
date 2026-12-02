@@ -1,3 +1,5 @@
+﻿> **Русское описание, источники и список наших изменений — [README.ru.md](README.ru.md).**
+
 # VIctory AMD
 
 An AMD Radeon-focused fork of the VIctory Xbox Series compatibility layer, tuned for stable frame pacing and a one-click launcher.
@@ -74,3 +76,4 @@ Built on [Marvisak/VIctory](https://github.com/Marvisak/VIctory) and the communi
 ## License
 
 GPL-3.0, see [LICENSE](LICENSE). Bundled third-party binaries keep their own licenses (see [THIRD-PARTY.md](THIRD-PARTY.md)). Not affiliated with or endorsed by Microsoft or AMD.
+
