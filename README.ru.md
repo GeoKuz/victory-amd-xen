@@ -50,6 +50,7 @@ cargo build --locked --release -p victory
 | [lobomfz/VIctory-xmem `9f573f8`](https://github.com/lobomfz/VIctory-xmem) | пул readback-буферов (`VICTORY_RECYCLE_READBACK`) |
 | [ReTerryDavis/ReVIctory `998caa6`](https://github.com/ReTerryDavis/ReVIctory) | lock-free seqlock для `ranged` и быстрый путь `send_copied` |
 | [ReTerryDavis/ReVIctory `30f351d`](https://github.com/ReTerryDavis/ReVIctory) | резерв локальной VRAM через DXGI (`VICTORY_VRAM_RESERVE`) |
+| [ReTerryDavis/ReVIctory, `dsp.rs` и `dsp/convolve.rs`](https://github.com/ReTerryDavis/ReVIctory) | конволюция DSP: звук телевизоров и телефонов (`VICTORY_DSP_CONVOLUTION`) |
 
 Форки [Whiplash](https://github.com/fxceless/victory-fork), [SlaktarnVI](https://github.com/Slaktarn700/SlaktarnVI)
 и [Leonida/Mandy](https://github.com/ProjectLeonida/mandy) изучались, но их код сюда не
@@ -66,6 +67,8 @@ cargo build --locked --release -p victory
   (`VICTORY_CCD_MODE=fast`, `split`/`off` для A/B).
 - Бюджет форсирования застрявшей головы очереди и его настройка
   (`VICTORY_STALL_FORCE_MS`, 250 мс).
+- DSP-конволюция из ReVIctory (`dsp.rs` + `dsp/convolve.rs`): вернула звук телевизоров
+  и телефонных звонков; `VICTORY_DSP_CONVOLUTION` (`auto` по умолчанию, `0` — тишина).
 - Скрипты запуска и замеров: `forkbench.ps1` (стенд), `launch-amd.ps1`,
   автовыбор игрока на стартовых экранах.
 - Подбор и фиксация настроек в `victory.ini`, серия A/B-замеров (в репозитории — в
