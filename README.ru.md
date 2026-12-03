@@ -51,6 +51,7 @@ cargo build --locked --release -p victory
 | [ReTerryDavis/ReVIctory `998caa6`](https://github.com/ReTerryDavis/ReVIctory) | lock-free seqlock для `ranged` и быстрый путь `send_copied` |
 | [ReTerryDavis/ReVIctory `30f351d`](https://github.com/ReTerryDavis/ReVIctory) | резерв локальной VRAM через DXGI (`VICTORY_VRAM_RESERVE`) |
 | [ReTerryDavis/ReVIctory, `dsp.rs` и `dsp/convolve.rs`](https://github.com/ReTerryDavis/ReVIctory) | конволюция DSP: звук телевизоров и телефонов (`VICTORY_DSP_CONVOLUTION`) |
+| [Darner (TrustNo1; зеркало `tyr0nsur/Darner`)](https://codefloe.com/TrustNo1/Darner) | идеи мягкого лимита host-копий, отпуска показанных копий и low-mip под очередью: `VICTORY_TEXTURE_SOFT_MB`, `VICTORY_TEXTURE_SLOTS`, `VICTORY_PRESSURE_QUEUE` (`DARNER_TEXTURE_SOFT_MB`, `DARNER_SLOT_EVICT`, `DARNER_SMALL_WHEN_FULL`) |
 
 Форки [Whiplash](https://github.com/fxceless/victory-fork), [SlaktarnVI](https://github.com/Slaktarn700/SlaktarnVI)
 и [Leonida/Mandy](https://github.com/ProjectLeonida/mandy) изучались, но их код сюда не
@@ -69,6 +70,14 @@ cargo build --locked --release -p victory
   (`VICTORY_STALL_FORCE_MS`, 250 мс).
 - DSP-конволюция из ReVIctory (`dsp.rs` + `dsp/convolve.rs`): вернула звук телевизоров
   и телефонных звонков; `VICTORY_DSP_CONVOLUTION` (`auto` по умолчанию, `0` — тишина).
+- Мягкий лимит host-копий `VICTORY_TEXTURE_SOFT_MB`: за лимитом отпускаются копии,
+  простаивающие ≥5 с; новые копии не отказываются. A/B: FPS без изменений (48,4 против
+  48,5 мс), макс. рабочий набор 17,52 → 16,82 ГБ.
+- `VICTORY_TEXTURE_SLOTS`: отпускает host-копии, которые показывают слоты (упрощение
+  `DARNER_SLOT_EVICT`); в базе такие копии не отпускались никогда.
+- `VICTORY_PRESSURE_QUEUE=<n>`: при ≥n due-слотов за пасс новые копии создаются без
+  старших мипов и растут, когда очередь спадает (аналог `DARNER_SMALL_WHEN_FULL`).
+  Все три свитча по умолчанию выключены; тест на спринт-стенде не завершён.
 - Скрипты запуска и замеров: `forkbench.ps1` (стенд), `launch-amd.ps1`,
   автовыбор игрока на стартовых экранах.
 - Подбор и фиксация настроек в `victory.ini`, серия A/B-замеров (в репозитории — в

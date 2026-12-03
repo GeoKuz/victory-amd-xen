@@ -1491,11 +1491,11 @@ pub(crate) fn want_level(this: This, first: u32) {
     // A copy made without its largest levels for want of room
     // ([`reduce_levels`]) gets them back only once the card has room: until
     // then it stays blurry rather than going back to waiting (black).
-    if r.host.reduced.load(Relaxed) > 0 {
-        if !LAST_ROOM.load(Relaxed) {
-            REDUCED_COUNTS[2].fetch_add(1, Relaxed);
-            return;
-        }
+        if r.host.reduced.load(Relaxed) > 0 {
+            if !LAST_ROOM.load(Relaxed) || queue_pressured() {
+                REDUCED_COUNTS[2].fetch_add(1, Relaxed);
+                return;
+            }
         r.host.reduced.store(0, Relaxed);
         REDUCED_COUNTS[1].fetch_add(1, Relaxed);
     }
@@ -1722,12 +1722,21 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         // pick by index among them.
         let mut base = 0;
         let mut prefill = None;
-        if texture.is_none() && shape_fits && r.host.placed.load(Relaxed) && held_only() && alias_of(this).is_none() {
-            let wanted = r.host.wanted.load(Relaxed);
-            let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
-            let first = wanted.min(viewed);
-            let first = if first == u32::MAX { 0 } else { first };
-            base = base_level(&r.desc, first.saturating_add(r.host.reduced.load(Relaxed)));
+    if texture.is_none() && shape_fits && r.host.placed.load(Relaxed) && held_only() && alias_of(this).is_none() {
+        let wanted = r.host.wanted.load(Relaxed);
+        let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
+        let first = wanted.min(viewed);
+        let first = if first == u32::MAX { 0 } else { first };
+        // `VICTORY_PRESSURE_QUEUE`: while the texture pass is flooded, a
+        // new copy starts from its smaller levels (TEXTURE_2D) and grows
+        // once the queue falls back.
+        if queue_pressured() && r.desc.dimension == 3 {
+            let levels = pressure_levels();
+            if levels > 0 {
+                r.host.reduced.fetch_max(levels, Relaxed);
+            }
+        }
+        base = base_level(&r.desc, first.saturating_add(r.host.reduced.load(Relaxed)));
             // The store has its larger levels: made whole at once.
             if over_cap(&r.desc) == 0
                 && base > 0
@@ -1853,6 +1862,31 @@ pub(crate) fn pressure_levels() -> u32 {
     *LEVELS.get_or_init(|| {
         std::env::var("VICTORY_PRESSURE_LEVELS").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(2).min(4)
     })
+}
+
+/// `VICTORY_PRESSURE_QUEUE=<n>`: from `n` due texture slots in one pass on,
+/// a new host copy is made without its largest levels (as under pressure)
+/// and its levels wait to grow until the queue falls back. 0 or unset: off.
+/// (Darner's `SMALL_WHEN_FULL`, keyed on the upload queue.)
+#[cfg(windows)]
+pub(crate) fn pressure_queue() -> u64 {
+    static AT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| {
+        std::env::var("VICTORY_PRESSURE_QUEUE")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// The texture pass had `pressure_queue()` or more due slots last time.
+#[cfg(windows)]
+pub(crate) static QUEUE_PRESSURE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn queue_pressured() -> bool {
+    QUEUE_PRESSURE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether the card had room for new textures when last asked.
@@ -2251,6 +2285,24 @@ pub(crate) fn let_go_idle() {
             _ => (crate::host::vram_idle_ms(memory), u64::MAX),
         }
     };
+    // `VICTORY_TEXTURE_SLOTS`: lets go of host copies that slots still show
+    // (a long idle line, as Darner's `DARNER_SLOT_EVICT` under pressure; it
+    // still reserves the memory a list holds). The slots go on showing them
+    // as before; the next use makes the copy anew.
+    let slot_idle = std::env::var_os("VICTORY_TEXTURE_SLOTS").map(|_| (idle_ms, most));
+    // `VICTORY_TEXTURE_SOFT_MB`: past this many bytes of host copies, the
+    // copies idle `SOFT_IDLE_MS` go down to it at least. Ported from Darner.
+    let (idle_ms, most) = match soft_budget() {
+        Some(soft) => {
+            let filled = HOST_TEXTURES[1].load(Relaxed);
+            let kept = soft_keep(filled, soft, (idle_ms, most));
+            if kept != (idle_ms, most) {
+                SOFT_SWEEPS.fetch_add(1, Relaxed);
+            }
+            kept
+        }
+        None => (idle_ms, most),
+    };
     // Bounded pressured sweep (from commit 6430d57): eliminates 850+ ms
     // full-table eviction spikes over 100k+ resident bound-slot textures.
     const EMPTY_PRESSURE_SWEEP_COOLDOWN_MS: u64 = 2_000;
@@ -2341,9 +2393,9 @@ pub(crate) fn let_go_idle() {
                 None
             } else {
                 let idle = made.as_ref().is_some_and(|(host, _)| {
-                    crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
-                        && std::sync::Arc::strong_count(host) == 1
-                        && crate::host::references(&host.texture) == 1
+                    let idle = crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+                        && std::sync::Arc::strong_count(host) == 1;
+                    idle && (slot_idle.is_some() || crate::host::references(&host.texture) == 1)
                 });
                 if idle {
                     // Under the lock: the next use must not find the staging
@@ -2533,6 +2585,40 @@ pub(crate) fn host_bytes(texture: &windows::Win32::Graphics::Direct3D12::ID3D12R
         let desc = texture.GetDesc();
         host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes
     }
+}
+
+/// `VICTORY_TEXTURE_SOFT_MB`: past this many bytes of host copies of
+/// textures the title fills, the sweep lets go of those idle
+/// [`SOFT_IDLE_MS`] and more down to it ([`soft_keep`]). Unset: none.
+/// Unlike `VICTORY_TEXTURE_BUDGET_MB` it never refuses a new copy. Ported
+/// from Darner (`DARNER_TEXTURE_SOFT_MB`), same licence.
+#[cfg(windows)]
+pub(crate) fn soft_budget() -> Option<u64> {
+    static SOFT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *SOFT.get_or_init(|| {
+        let mb = std::env::var("VICTORY_TEXTURE_SOFT_MB").ok()?.trim().parse::<u64>().ok()?;
+        (mb > 0).then_some(mb << 20)
+    })
+}
+
+/// Idle time of a copy that may go past the soft budget.
+const SOFT_IDLE_MS: u64 = 5_000;
+
+/// Sweeps that went past the soft budget ([`soft_budget`]), since the start.
+#[cfg(windows)]
+pub(crate) static SOFT_SWEEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The sweep's idle time and bytes at most (`kept`) with `filled` bytes of
+/// copies against a soft budget of `soft`: under it as they are; over it,
+/// the copies idle [`SOFT_IDLE_MS`] go down to it at least, and what the
+/// card's own rule lets go as well.
+fn soft_keep(filled: u64, soft: u64, kept: (u64, u64)) -> (u64, u64) {
+    let (idle_ms, most) = kept;
+    if filled <= soft {
+        return kept;
+    }
+    let over = filled - soft;
+    if idle_ms > SOFT_IDLE_MS { (SOFT_IDLE_MS, over) } else { (idle_ms, most.max(over)) }
 }
 
 #[cfg(windows)]
@@ -4950,11 +5036,20 @@ float4 lit() : SV_Target { return 1.0; }
         assert_eq!(PLACED_SIZES.with(|k| k.borrow().len()), known);
     }
 
-    #[cfg(all(windows, feature = "diagnostics"))]
-    #[test]
-    fn placed_twins_stop_at_the_cap() {
-        assert!(twin_room(0));
-        assert!(twin_room(65_535));
-        assert!(!twin_room(65_536));
-    }
+#[cfg(all(windows, feature = "diagnostics"))]
+#[test]
+fn placed_twins_stop_at_the_cap() {
+    assert!(twin_room(0));
+    assert!(twin_room(65_535));
+    assert!(!twin_room(65_536));
+}
+
+#[test]
+fn soft_keep_goes_down_to_the_line() {
+    let gb = 1u64 << 30;
+    assert_eq!(soft_keep(6 * gb, 7 * gb, (600_000, u64::MAX)), (600_000, u64::MAX));
+    assert_eq!(soft_keep(9 * gb, 7 * gb, (600_000, u64::MAX)), (SOFT_IDLE_MS, 2 * gb));
+    assert_eq!(soft_keep(9 * gb, 7 * gb, (1_500, 3 * gb)), (1_500, 3 * gb));
+    assert_eq!(soft_keep(9 * gb, 7 * gb, (5_000, gb)), (5_000, 2 * gb));
+}
 }
